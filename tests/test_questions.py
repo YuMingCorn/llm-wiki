@@ -1,6 +1,7 @@
 """Tests for questions.py (question log and gap report)."""
 
 import datetime as dt
+import io
 import json
 from pathlib import Path
 
@@ -125,3 +126,21 @@ def test_main_record_and_report(root: Path, monkeypatch, capsys) -> None:
     assert questions.main(["report"]) == 0
     out = capsys.readouterr().out
     assert "共 1 題" in out and "缺來源 1" in out
+
+
+def test_main_rejects_unknown_gap(root: Path, monkeypatch) -> None:
+    monkeypatch.setattr(questions._paths, "ROOT", root)
+    with pytest.raises(SystemExit) as exc:
+        questions.main(["record", "q", "partial", "--gap", "other"])
+    assert exc.value.code == 2
+
+
+def test_main_record_reads_question_from_stdin(root: Path,
+                                               monkeypatch) -> None:
+    monkeypatch.setattr(questions._paths, "ROOT", root)
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(
+        io.BytesIO('"-x" $HOME `y`\n'.encode("utf-8")), encoding="utf-8"))
+    assert questions.main(["record", "-", "answered"]) == 0
+    entry = json.loads((root / questions.QUESTION_LOG).read_text(
+        encoding="utf-8"))
+    assert entry["question"] == '"-x" $HOME `y`'

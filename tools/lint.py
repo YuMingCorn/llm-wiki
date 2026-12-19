@@ -19,7 +19,6 @@ import _common  # noqa: E402
 import ledger  # noqa: E402
 import lifecycle  # noqa: E402
 import lineage  # noqa: E402
-import retention  # noqa: E402
 import relations  # noqa: E402
 
 INDEX, LOG, OVERVIEW = "wiki/index.md", "wiki/log.md", "wiki/overview.md"
@@ -605,6 +604,129 @@ def check_empty_sections(wiki: Wiki) -> list[dict]:
     ]
 
 
+WIKILINK_RE = re.compile(r"\[\[[^\]]+\]\]")
+KEBAB = r"[a-z0-9]+(?:-[a-z0-9]+)*"
+# File-name pattern per page type (schema §2); other types are plain kebab-case.
+NAME_PATTERNS = {
+    "source": re.compile(rf"^\d{{4}}-{KEBAB}\.md$"),
+    "query": re.compile(rf"^\d{{4}}-\d{{2}}-\d{{2}}-{KEBAB}\.md$"),
+    "comparison": re.compile(rf"^{KEBAB}-vs-{KEBAB}\.md$"),
+}
+KEBAB_NAME_RE = re.compile(rf"^{KEBAB}\.md$")
+# Source pages created from this day on must follow the full template
+# (.agents/skills/wiki-ingest/assets/source-page.md) and the figure rules.
+SOURCE_TEMPLATE_SINCE = "2026-12-05"
+SOURCE_REQUIRED_SECTIONS = ("一句話", "要解決的問題", "機制與方法", "結論", "方法與限制",
+                            "我的解讀", "開放問題", UPDATED_PAGES_SECTION, "名詞")
+SOURCE_MAX_IMAGES = 5
+CAPTION_RE = re.compile(r"^\*(?!\*).*原文.*\*$")
+MERMAID_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})\s*mermaid\b", re.M)
+CONCEPT_IMAGE_RE = re.compile(r"^(?:wiki/assets/|raw/sources/[^/]+_images/)")
+RELATIVE_REF_RE = re.compile(r"同上|上一節")
+APPENDED_NOTE_RE = re.compile(r"^\s*[-*] 補充（")
+LIST_OR_HEADING_RE = re.compile(r"^\s*(?:[-*+] |\d+\. |#)")
+TOPIC_READING_AT = 8
+READING_SECTION = "先讀"
+READING_RANGE = (3, 6)
+
+
+def _paragraphs(body: str) -> Iterator[tuple[int, str]]:
+    """Yields (first body line, text) per prose paragraph; each list item is its own paragraph."""
+    lines: list[str] = []
+    start = 0
+    for number, _, line in _prose_lines(body):
+        if not line.strip() or LIST_OR_HEADING_RE.match(line):
+            if lines:
+                yield start, "\n".join(lines)
+            lines, start = ([line], number) if line.strip() else ([], 0)
+        else:
+            if not lines:
+                start = number
+            lines.append(line)
+    if lines:
+        yield start, "\n".join(lines)
+
+
+def _source_links_in(text: str, page: Page) -> set[str]:
+    page_dir = posixpath.dirname(page.path.as_posix())
+    found = set()
+    for m in LINK_RE.finditer(text):
+        resolved = _resolve(page_dir, m.group(2).strip("<>"))
+        if resolved and "/sources/" in resolved and not m.group(1):
+            found.add(resolved)
+    return found
+
+
+def _source_page_rules(page: Page) -> list[tuple[int, str]]:
+    fm = page.frontmatter or {}
+    if str(fm.get("created", "")) < SOURCE_TEMPLATE_SINCE:
+        return []
+    out = [(0, f"missing ## {name}") for name in SOURCE_REQUIRED_SECTIONS if name not in page.headings]
+    images = [link for link in page.links if link.is_image]
+    if len(images) > SOURCE_MAX_IMAGES:
+        out.append((0, f"{len(images)} images, at most {SOURCE_MAX_IMAGES}"))
+    lines = page.body.split("\n")
+    for link in images:
+        index = link.line - page.body_offset  # 1-based body line of the image
+        following = next((x.strip() for x in lines[index:] if x.strip()), "")
+        if not CAPTION_RE.match(following):
+            out.append((link.line, "image caption must be the next line, in italics, citing 原文 Figure/Table and page"))
+    return out
+
+
+def page_rule_problems(page: Page) -> list[dict]:
+    """Writing rules a script can check (AGENTS.md, SCHEMA §2/§4, wiki-ingest references).
+
+    Returns:
+        One {"line", "rule", "problem"} per violation; line 0 means the whole page.
+    """
+    out: list[dict] = []
+
+    def add(line: int, rule: str, problem: str) -> None:
+        out.append({"line": line, "rule": rule, "problem": problem})
+
+    for number, _, line in _prose_lines(page.body):
+        if WIKILINK_RE.search(LINK_TARGET_RE.sub("", line)):
+            add(number + page.body_offset, "wikilink", "use a relative Markdown link, not [[wikilink]]")
+    name = page.path.name
+    pattern = NAME_PATTERNS.get(page.type, KEBAB_NAME_RE) if isinstance(page.type, str) else KEBAB_NAME_RE
+    if not pattern.match(name):
+        add(0, "filename", f"{name} does not match the {page.type} naming rule")
+    if page.type in ("source", "concept") and MERMAID_RE.search(page.body):
+        add(0, "mermaid", "no Mermaid or self-drawn diagrams on source/concept pages")
+    if page.type == "source":
+        for line, problem in _source_page_rules(page):
+            add(line, "source_template", problem)
+    if page.type == "concept":
+        for link in page.links:
+            if link.is_image and not CONCEPT_IMAGE_RE.match(link.resolved):
+                add(link.line, "concept_image", f"{link.raw_target}: concept images reuse wiki/assets/ or raw *_images/")
+        for number, _, line in _prose_lines(page.body):
+            if APPENDED_NOTE_RE.match(line):
+                add(number + page.body_offset, "appended_note", "rewrite the claim instead of appending 補充（…）")
+        for start, text in _paragraphs(page.body):
+            if RELATIVE_REF_RE.search(text) and len(_source_links_in(text, page)) >= 2:
+                add(start + page.body_offset, "relative_ref",
+                    "paragraph cites 2+ sources: name the source instead of 同上/上一節")
+    if page.type == "topic":
+        members = {link.resolved for link in page.links if not link.is_image}
+        if len(members) >= TOPIC_READING_AT:
+            m = re.search(rf"^##\s+{READING_SECTION}\s*$(.*?)(?=^##\s|\Z)", page.body, re.M | re.S)
+            count = len(re.findall(r"^\d+\. \[", m.group(1), re.M)) if m else 0
+            low, high = READING_RANGE
+            if not low <= count <= high:
+                add(0, "topic_reading", f"{len(members)} members: needs ## {READING_SECTION} with {low}-{high} numbered items")
+    return out
+
+
+def check_page_rules(wiki: Wiki) -> list[dict]:
+    return [
+        {"page": key, **problem}
+        for key, page in wiki.authored_pages().items()
+        for problem in page_rule_problems(page)
+    ]
+
+
 def check_ledgers(wiki: Wiki) -> dict:
     return ledger.validate(wiki.root)
 
@@ -677,9 +799,9 @@ CHECKS: dict[str, Callable[[Wiki], object]] = {
     "lineage_format": lineage.check_format,
     "supersession_problems": lifecycle.check_supersession,
     "stale_pages": lifecycle.stale_pages,
-    "faded_pages": lambda wiki: retention.Retention(wiki.root).report(),
     "index_missing": check_index_missing,
     "empty_sections": check_empty_sections,
+    "page_rules": check_page_rules,
     "alias_conflicts": check_alias_conflicts,
     "alias_in_prose": check_alias_in_prose,
     "ledgers": check_ledgers,
@@ -699,7 +821,7 @@ def lint(root: Path, exclude: Sequence[str] = ()) -> dict:
 
 
 COMPARED_FINDINGS = ("broken_links", "broken_anchors", "duplicate_basenames", "hidden_target_links", "unlinked_raw_sources", "orphans", "frontmatter_errors", "backlink_mismatches", "sources_missing", "sources_unused", "relation_problems",
-                     "supersession_problems", "index_missing", "empty_sections", "alias_conflicts",
+                     "supersession_problems", "index_missing", "empty_sections", "page_rules", "alias_conflicts",
                      "alias_in_prose", "disputed", "stale_pages", "faded_pages")
 
 
@@ -758,9 +880,46 @@ def frontmatter_table(wiki: Wiki) -> list[str]:
     return rows
 
 
+# What each report key means; `--help` prints this and a test keeps it in step with CHECKS.
+FINDING_HELP = {
+    "broken_links": "連到不存在的檔案（含 frontmatter sources）",
+    "broken_anchors": "標題錨點找不到；slug_only 表示 GitHub 可用、Obsidian 可能跳不到",
+    "duplicate_basenames": "不同目錄有同名檔案",
+    "hidden_target_links": "連到隱藏目錄（如 .llm-wiki/）",
+    "orphans": "沒有任何內容頁連到它；主題頁、index、overview、log 的連結不算",
+    "single_source_topics": "主題只有一份 source 頁；那頁列在這裡，不算孤兒",
+    "unlinked_raw_sources": "source 頁的 raw 檔寫成行內程式碼，沒有連結（wiki.py link-raw 可轉）",
+    "frontmatter_errors": "frontmatter 缺欄位或值不合法（schema §3）",
+    "backlink_mismatches": "source 的「本來源更新的頁面」與那些頁的 sources 不一致",
+    "sources_missing": "內文連到 source 頁但 frontmatter sources 沒列",
+    "sources_unused": "sources 列了但內文沒連；候選清單，新來源沒改論點時允許",
+    "relation_problems": "requires/extends/alternative_to/contradicts 不合規則",
+    "lineage_stale": "研究系譜檔和重新產生的結果不同，或對不到主題；重跑 wiki.py lineage",
+    "lineage_newer_targets": "「承先」連到年份比自己晚的 source 頁",
+    "lineage_format": "新 source 頁的「承先」行格式不對",
+    "supersession_problems": "「已被取代的說法」的條目缺日期、日期不合法或沒有出處連結",
+    "stale_pages": "引用已被取代或過期的來源；狀態清單",
+    "index_missing": "內容頁不在任何主題頁，或主題頁不在 index",
+    "empty_sections": "只有標題沒有內容的 ## 小節",
+    "page_rules": "能用程式檢查的寫作規則（wikilink、檔名、source 範本與圖說、同上、主題先讀…）",
+    "alias_conflicts": "同一領域裡一個別名屬於兩頁",
+    "alias_in_prose": "內文用了某頁的中文別名；候選清單，由人判斷",
+    "ledgers": "來源帳本違規與過期來源（schema §9）",
+    "disputed": "status 為 disputed 的頁；狀態清單",
+    "legacy_status": "還沒轉換的舊 status 值",
+    "partial_sources": "coverage 為 partial 的 source 頁；狀態清單",
+    "page_count": "內容頁數與 schema §8 的門檻",
+    "ingests_since_last_lint": "上次 lint 之後的 ingest 次數",
+    "changed_since_last_lint": "上次 lint 之後異動的 wiki 檔",
+    "unpushed_commits": "還沒 push 的 commit 數",
+}
+
+
 def main() -> int:
     sys.stdout.reconfigure(encoding="utf-8")
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="report keys:\n" + "\n".join(f"  {k}: {v}" for k, v in FINDING_HELP.items()))
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
     parser.add_argument("--frontmatter", action="store_true",
                         help="print a TSV of every page's frontmatter instead of the checks")

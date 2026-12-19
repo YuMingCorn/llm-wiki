@@ -17,7 +17,7 @@ log appends ``## [YYYY-MM-DD] <type> | <title>`` plus the stdin body and never
 rewrites earlier entries. log-archive moves older entries verbatim into
 ``wiki/meta/log-archive/YYYY-MM.md`` (dry run unless ``--apply``). commit
 stages the given paths, refuses anything on the private list (raw/,
-hackmd_note/ notes, .mcp.json, settings.local.json, .llm-wiki/), checks
+hackmd_note/ notes, .agents/mcp_config.json, .mcp.json, .llm-wiki/), checks
 the Conventional Commits subject, adds the Co-Authored-By trailer, and never
 pushes. link-raw turns inline-code mentions of existing
 ``raw/sources/`` files in source pages into relative Markdown links, so
@@ -33,6 +33,7 @@ import os
 import re
 import subprocess
 import sys
+import textwrap
 import threading
 from collections import Counter
 from collections.abc import Sequence
@@ -57,7 +58,8 @@ COMMIT_TYPES = ("feat", "fix", "docs", "chore", "test", "refactor", "perf",
 COMMIT_SCOPES = ("wiki", "slides", "schema", "docs", "skills", "agents",
                  "tools", "config", "repo")
 SUBJECT_MAX = 50
-TRAILER = "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+BODY_WIDTH = 72  # schema §7: body lines are wrapped to this width
+TRAILER = "Co-Authored-By: Antigravity <noreply@antigravity.google>"
 _SUBJECT_RE = re.compile(
     rf"^(?:{'|'.join(COMMIT_TYPES)})\((?P<scope>[\w-]+)\)!?: (?P<subject>\S.*)$"
 )
@@ -294,6 +296,23 @@ def check_message(message: str) -> None:
         raise ValueError("subject 結尾不加句號")
 
 
+def wrap_body(body: str) -> str:
+    """Wraps each body line to BODY_WIDTH characters (schema §7).
+
+    CJK text has no spaces, so long runs are split mid-run. Lines with a
+    URL and indented code lines are kept as they are.
+    """
+    lines = []
+    for line in body.strip().splitlines():
+        if "://" in line or line.startswith(("    ", "\t")):
+            lines.append(line)
+            continue
+        indent = " " * len(re.match(r"\s*(?:[-*] )?", line).group(0))
+        lines += textwrap.wrap(line, BODY_WIDTH, subsequent_indent=indent,
+                               break_on_hyphens=False) or [""]
+    return "\n".join(lines)
+
+
 def _relative(root: Path, path: str) -> str:
     """Returns path relative to root with POSIX separators."""
     p = Path(path)
@@ -401,7 +420,7 @@ def commit(root: Path, message: str, paths: Sequence[str],
                          "（先移除，需要提到時寫 [REDACTED]）：\n"
                          + redact.format_findings(secrets))
 
-    parts = [message, body.strip(), TRAILER]
+    parts = [message, wrap_body(body), TRAILER]
     full = "\n\n".join(p for p in parts if p) + "\n"
     _common.git(root, "commit", "-q", "-F", "-", stdin=full)
     return _common.git(root, "rev-parse", "--short", "HEAD").strip()
@@ -816,8 +835,13 @@ def _parser() -> argparse.ArgumentParser:
     com.add_argument("--body", default="")
     lr = sub.add_parser("link-raw", help="link raw files in source pages")
     lr.add_argument("pages", nargs="*")
-    arc = sub.add_parser("log-archive",
-                         help="move older log entries to monthly files")
+    arc = sub.add_parser(
+        "log-archive", help="move older log entries to monthly files",
+        description="預設只印計畫。log.md 留最新 --keep 筆，最後一筆 lint 和它"
+                    "之後的"
+        "紀錄一律留下（lint 用它算次數與下一次編號）。寫入前先核對每筆紀錄都還"
+        "在，"
+        "有讀不懂的 ## [ 標題就拒絕、什麼都不寫；中斷後重跑不會重複。")
     arc.add_argument("--keep", type=int, default=ARCHIVE_KEEP)
     arc.add_argument("--apply", action="store_true")
     for name, text in (("log-check", "check wiki/log.md and its archives"),
@@ -830,8 +854,13 @@ def _parser() -> argparse.ArgumentParser:
     rel.add_argument("--type", dest="types", action="append",
                      choices=relations.RELATION_TYPES,
                      help="relation to follow (repeatable; default all)")
-    lin = sub.add_parser("lineage",
-                         help="write wiki/meta/lineage/<topic>.md files")
+    lin = sub.add_parser(
+        "lineage", help="write wiki/meta/lineage/<topic>.md files",
+        description="從各 source 頁「研究脈絡」的承先產生系譜檔。範圍是主題頁「"
+                    "## 來源」"
+        "列的 source 頁，主題外的頁只往外畫一層。承先照 source-writing.md 的固"
+        "定寫法"
+        "（接續／沿用），箭頭才會附說明；其他連結標「無說明」。")
     lin.add_argument("topics", nargs="*",
                      help="topic name or path (default: every topic)")
     return ap

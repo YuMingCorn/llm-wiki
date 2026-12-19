@@ -6,9 +6,9 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-SKILLS = sorted((ROOT / ".claude" / "skills").glob("*/SKILL.md"))
+SKILLS = sorted((ROOT / ".agents" / "skills").glob("*/SKILL.md"))
 LOCAL_RE = re.compile(r"`((?:references|assets)/[\w./-]+)`")
-REPO_RE = re.compile(r"`((?:\.claude/[\w./-]+|tools/[\w./-]+\.(?:py|md)))`")
+REPO_RE = re.compile(r"`((?:\.agents/[\w./-]+|tools/[\w./-]+\.(?:py|md)))`")
 IDS = [path.parent.name for path in SKILLS]
 
 
@@ -44,11 +44,11 @@ def test_bundled_files_are_referenced(skill: Path) -> None:
     assert not orphans
 
 
-@pytest.mark.parametrize(
-    "agent", sorted((ROOT / ".claude" / "agents").glob("*.md")),
-    ids=lambda p: p.stem)
-def test_agents_reference_files_that_exist(agent: Path) -> None:
-    text = agent.read_text(encoding="utf-8")
-    missing = [ref for ref in REPO_RE.findall(text)
-               if not (ROOT / ref).exists()]
-    assert not missing
+TOOLS_WITH_MAIN = [p for p in sorted((ROOT / "tools").glob("*.py"))
+                   if re.search(r"^def main\(", p.read_text(encoding="utf-8"), re.M)]
+
+
+@pytest.mark.parametrize("tool", TOOLS_WITH_MAIN, ids=[p.stem for p in TOOLS_WITH_MAIN])
+def test_tools_reconfigure_stdout_in_isolated_mode(tool: Path) -> None:
+    """Isolated mode (-I) ignores PYTHONIOENCODING, so each tool's main() sets UTF-8 itself."""
+    assert 'reconfigure(encoding="utf-8"' in tool.read_text(encoding="utf-8")

@@ -438,3 +438,86 @@ def test_flat_wiki_accepts_any_kebab_case_domain():
     page = lambda d: Page(PurePosixPath("wiki/concepts/x.md"), {**fm, "domain": d}, "", [], None)  # noqa: E731
     assert _frontmatter_problems(page("home-cooking")) == []
     assert _frontmatter_problems(page("Home Cooking")) == ["invalid domain: Home Cooking"]
+
+
+def _rules(tmp_path: Path, rel: str, page_type: str, body: str, created: str = "2026-12-05") -> set:
+    from lint import page_rule_problems, parse_page
+    fm = f"---\ntitle: t\ntype: {page_type}\ncreated: {created}\n---\n"
+    _page(tmp_path, rel, fm + body)
+    return {(p["rule"], p["line"]) for p in page_rule_problems(parse_page(tmp_path, rel))}
+
+
+def test_page_rules_flag_wikilinks_outside_code(tmp_path: Path) -> None:
+    body = "See [[x]].\n\n`[[ok]]`\n\n```\n[[ok]]\n```\n"
+    assert _rules(tmp_path, "wiki/music/concepts/a.md", "concept", body) == {("wikilink", 6)}
+    assert _rules(tmp_path, "wiki/music/concepts/a.md", "concept", "See [x](b.md).\n") == set()
+
+
+@pytest.mark.parametrize("rel, page_type, ok", [
+    ("wiki/music/sources/2024-vaswani-attention.md", "source", True),
+    ("wiki/music/sources/vaswani-attention.md", "source", False),
+    ("wiki/music/queries/2026-11-22-study-x.md", "query", True),
+    ("wiki/music/queries/study-x.md", "query", False),
+    ("wiki/music/comparisons/a-vs-b.md", "comparison", True),
+    ("wiki/music/comparisons/a-and-b.md", "comparison", False),
+    ("wiki/music/concepts/flash-attention.md", "concept", True),
+    ("wiki/music/concepts/Flash_Attention.md", "concept", False),
+])
+def test_page_rules_check_file_names_per_type(tmp_path: Path, rel: str, page_type: str, ok: bool) -> None:
+    found = {rule for rule, _ in _rules(tmp_path, rel, page_type, "x\n")}
+    assert ("filename" not in found) is ok
+
+
+FULL_SOURCE = "".join(f"## {h}\n\nx\n\n" for h in (
+    "一句話", "要解決的問題", "機制與方法", "結論", "方法與限制", "我的解讀", "開放問題", "本來源更新的頁面", "名詞"))
+SRC = "wiki/music/sources/2024-a-b.md"
+
+
+def test_new_source_pages_need_the_template_sections(tmp_path: Path) -> None:
+    assert _rules(tmp_path, SRC, "source", FULL_SOURCE) == set()
+    missing = {r for r in _rules(tmp_path, SRC, "source", FULL_SOURCE.replace("## 結論", "## 結果"))}
+    assert missing == {("source_template", 0)}
+    assert _rules(tmp_path, SRC, "source", "## 一句話\n\nx\n", created="2026-12-04") == set()
+
+
+def test_new_source_pages_limit_images_and_need_captions(tmp_path: Path) -> None:
+    good = "![f](../../assets/a/f.png)\n*原文 Figure 1（p.2）。說明。*\n\n"
+    assert _rules(tmp_path, SRC, "source", FULL_SOURCE + good * 5) == set()
+    assert ("source_template", 0) in _rules(tmp_path, SRC, "source", FULL_SOURCE + good * 6)
+    bad = "![f](../../assets/a/f.png)\nFigure 1（p.2）：說明。\n"
+    lines = FULL_SOURCE.count("\n") + 6  # frontmatter is 5 lines
+    assert _rules(tmp_path, SRC, "source", FULL_SOURCE + bad) == {("source_template", lines)}
+
+
+def test_mermaid_banned_on_source_and_concept_pages_only(tmp_path: Path) -> None:
+    body = "```mermaid\nflowchart TD\n```\n"
+    assert ("mermaid", 0) in _rules(tmp_path, "wiki/music/concepts/a.md", "concept", body)
+    assert _rules(tmp_path, "wiki/music/queries/2026-01-01-a.md", "query", body) == set()
+
+
+def test_concept_rules_images_appended_notes_and_relative_refs(tmp_path: Path) -> None:
+    rel = "wiki/music/concepts/a.md"
+    assert ("concept_image", 6) in _rules(tmp_path, rel, "concept", "![x](../../../slides/x.png)\n")
+    assert _rules(tmp_path, rel, "concept", "![x](../../assets/s/x.png)\n") == set()
+    assert ("appended_note", 6) in _rules(tmp_path, rel, "concept", "- 補充（某日）：x\n")
+    two = "A（[S1](../sources/2024-a.md) p.1）。B（[S2](../sources/2024-b.md) p.2；同上 p.3）。\n"
+    assert _rules(tmp_path, rel, "concept", two) == {("relative_ref", 6)}
+    one = "A（[S1](../sources/2024-a.md) p.1）。B（同上 p.3）。\n"
+    assert _rules(tmp_path, rel, "concept", one) == set()
+    split = "- A [S1](../sources/2024-a.md)\n- B [S2](../sources/2024-b.md)，同上。\n"
+    assert _rules(tmp_path, rel, "concept", split) == set()
+
+
+def test_large_topic_pages_need_a_reading_list(tmp_path: Path) -> None:
+    rel = "wiki/music/topics/t.md"
+    members = "".join(f"- [p{i}](../concepts/p{i}.md) — x\n" for i in range(8))
+    assert _rules(tmp_path, rel, "topic", members) == {("topic_reading", 0)}
+    reading = "## 先讀\n\n" + "".join(f"{i}. [p{i}](../concepts/p{i}.md) — y\n" for i in range(1, 4))
+    assert _rules(tmp_path, rel, "topic", reading + "\n## 成員\n\n" + members) == set()
+    seven = "".join(f"- [p{i}](../concepts/p{i}.md) — x\n" for i in range(7))
+    assert _rules(tmp_path, rel, "topic", seven) == set()
+
+
+def test_every_report_key_is_explained_in_help() -> None:
+    from lint import CHECKS, FINDING_HELP
+    assert set(FINDING_HELP) == set(CHECKS)

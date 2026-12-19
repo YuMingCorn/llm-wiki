@@ -25,10 +25,12 @@ different fix:
 them. The file only grows; this tool only appends and prints.
 
 Usage:
-  uv run python -I tools/questions.py record "<question>"
+  uv run python -I tools/questions.py record "<question>"|-
       <answered|partial|unanswered> [--kind query|study]
       [--gap missing-source|unclear|search-miss] [--pages <page ...>]
       [--note "<what is missing>"]   (one command line; wrapped here)
+  ``-`` as the question reads it from stdin, so quotes, ``$`` and a
+  leading ``-`` need no shell escaping.
   uv run python -I tools/questions.py report [--since YYYY-MM-DD] [--json]
 """
 
@@ -222,6 +224,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     root = _paths.ROOT
     try:
         if args.command == "record":
+            if args.question == "-":
+                sys.stdin.reconfigure(encoding="utf-8")
+                args.question = sys.stdin.read()
             entry = record(root, args.question, args.result, args.kind,
                            args.gap, args.pages, args.note, args.date)
             gap = f"，缺口 {entry['gap']}" if entry["gap"] else ""

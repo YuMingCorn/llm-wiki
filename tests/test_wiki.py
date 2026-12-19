@@ -14,7 +14,8 @@ import wiki  # noqa: E402
 def test_is_forbidden() -> None:
     assert _paths.is_forbidden("raw/sources/a.pdf")
     assert _paths.is_forbidden("hackmd_note/Areas/x.md")
-    assert _paths.is_forbidden(".claude/settings.local.json")
+    assert _paths.is_forbidden(".agents/mcp_config.json")
+    assert _paths.is_forbidden(".mcp.json")
     assert not _paths.is_forbidden("hackmd_note/README.md")
     assert not _paths.is_forbidden("wiki/raw-notes.md")
 
@@ -575,3 +576,16 @@ def test_index_check_counts_distinct_internal_members(tmp_path: Path) -> None:
     topic.write_text(topic.read_text(encoding="utf-8") + "## 相關\n"
                      + rows + urls, encoding="utf-8")
     assert wiki.index_check(root) == []
+
+
+def test_commit_body_lines_wrap_to_72_characters() -> None:
+    from wiki import BODY_WIDTH, wrap_body
+    body = "- " + "長" * 100 + "\n\nshort line\n" + "word " * 30
+    lines = wrap_body(body).splitlines()
+    assert all(len(line) <= BODY_WIDTH for line in lines)
+    assert lines[0].startswith("- 長") and lines[1].startswith("  長")
+    assert "" in lines and "short line" in lines
+    assert wrap_body("ok") == "ok" and wrap_body("") == ""
+    url = "見 https://example.com/" + "a" * 90
+    code = "    " + "; ".join(["x = 1"] * 15)
+    assert wrap_body(f"{url}\n{code}").splitlines() == [url, code]

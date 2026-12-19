@@ -276,6 +276,47 @@ def test_quote_without_evidence_or_source_is_bad_input(
                      str(_verify(tmp_path, "- 證據：L2「alpha」\n"))]) == 2
 
 
+_CLEAN_VERIFY = (
+    "# 驗證：wiki/x.md\n\n"
+    "## 1. 事實 ✅\n- 原句：「a」\n- 證據：L4「Second Theme here」\n\n"
+    "### 數字 ❌\n- 原句：「b」\n- 改寫：「c」\n\n"
+    "### 讀者測試 ✅\n- 頁面：「d」\n\n"
+    "### 未清楚 ⚠️\n- 理由：圖上\n"
+)
+
+
+def test_quote_format_accepts_clean_verify(
+    md_path: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A verify.md with one verdict per section passes the format check."""
+    verify = _verify(tmp_path, _CLEAN_VERIFY)
+    code = doc.main(["quote", "--from", str(verify), "--source", str(md_path)])
+    out = capsys.readouterr().out
+    assert code == 0, out
+    assert "格式 4 節，不合格 0 筆" in out
+
+
+@pytest.mark.parametrize("body, expect", [
+    ("## 1. 事實 ✅❌\n- 證據：L4「Second Theme here」\n", "只能放一個判定"),
+    ("## 1. 事實 ❌\n- 理由：錯\n- 證據：L4「Second Theme here」\n",
+     "要有「- 改寫"),
+    ("## 1. 事實 ✅\n- 理由：對\n- 證據：L4「Second Theme here」\n\n"
+     "## 2. 事實 ✅\n- 理由：對\n", "要有「- 證據"),
+    ("## 1. 事實\n- 證據：L4「Second Theme here」\n", "沒有判定"),
+])
+def test_quote_format_flags_violations(
+    md_path: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    body: str, expect: str,
+) -> None:
+    """Multiple verdicts, a missing 改寫 or 證據 line, or no verdict fail."""
+    verify = _verify(tmp_path, body)
+    code = doc.main(["quote", "--from", str(verify), "--source", str(md_path)])
+    out = capsys.readouterr().out
+    assert code == 1
+    assert "FORMAT" in out and expect in out
+    assert "MISS" not in out  # only the format check failed
+
+
 # --- OCR fallback and check -------------------------------------------------
 
 from docsrc import readers  # noqa: E402

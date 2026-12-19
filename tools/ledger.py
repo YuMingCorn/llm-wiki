@@ -440,7 +440,11 @@ def _parser() -> argparse.ArgumentParser:
     rekey_parser = sub.add_parser("rekey")
     rekey_parser.add_argument("page")
     rekey_parser.add_argument("--independence-key")
-    sup = sub.add_parser("supersede")
+    sup = sub.add_parser(
+        "supersede",
+        description="舊紀錄改成 superseded，記下取代者、日期與原因。取代者本身"
+                    "已被取代、"
+        "或舊頁已被取代時拒絕；原本指向舊頁的取代紀錄改指向新頁。")
     sup.add_argument("page")
     sup.add_argument("--by", required=True)
     sup.add_argument("--reason", required=True)

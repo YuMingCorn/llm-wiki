@@ -1,9 +1,7 @@
 # 含 HackMD API token
+.agents/mcp_config.json
 .mcp.json
 mcp.json
-
-# 本機權限設定
-.claude/settings.local.json
 
 # Obsidian 本機設定
 .obsidian/
@@ -34,3 +32,10 @@ slides/reference/
 
 # pytest
 .pytest_cache/
+
+# mathx.py 的公式 SVG 快取
+slides/**/tex_cache/
+
+# 動畫影片可由 animations/*.py 重新產生；media/ 是 manim 的暫存輸出
+slides/**/*.mp4
+media/

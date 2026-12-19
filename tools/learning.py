@@ -11,7 +11,8 @@ Each answered question becomes one line in
 ``pages`` are the pages the answer is based on. ``kind`` says where the
 question came from: ``quiz`` (the 10-question quiz; the default, not
 written), ``probe`` (a short question on a prerequisite page before the
-quiz) or ``check`` (the check question that ends one remedial step).
+quiz), ``check`` (the check question that ends one remedial step) or
+``review`` (a spaced-review question asked when ``due`` lists the page).
 ``note`` is optional: one line on the wrong idea the answer showed.
 
 Results are ASCII words so that no shell encoding can garble them:
@@ -27,15 +28,24 @@ the question number of a probe or check to take the next free number of that
 topic, kind and day. Pages that were moved or deleted since are
 reported as missing and never recommended.
 
+``due`` lists the pages to review on a day, with the fixed intervals of
+SM-2 (Wozniak 1987): after the last miss the page is due the next day; after
+1 right answer in a row, 1 day; after 2, 6 days; after n, 6 x 2.5^(n-2) days,
+rounded. Every result of every kind counts, in date order (file order within
+a day). ``partial`` counts as a miss and restarts the count. The ease factor
+stays at SM-2's starting value 2.5: the log has no 0–5 grade to adjust it.
+
 This tool only prints. It does not edit topic pages or their 先讀 lists.
 
 Usage:
   uv run python -I tools/learning.py record <topic page> <question|next>
       <right|partial|wrong|skipped> <page ...> [--study <study page>]
-      [--kind quiz|probe|check] [--note "<the wrong idea, one line>"]
+      [--kind quiz|probe|check|review] [--note "<the wrong idea, one line>"]
       (one command line; wrapped here)
   uv run python -I tools/learning.py status [--topic <topic page>] [--json]
   uv run python -I tools/learning.py next [--topic <topic page>] [-n 5]
+  uv run python -I tools/learning.py due [--topic <topic page>]
+      [--date YYYY-MM-DD] [--json]
 """
 
 from __future__ import annotations
@@ -57,8 +67,10 @@ LEARNING_LOG = ".llm-wiki/memory/learning.jsonl"
 MISS_WEIGHT = {"right": 0.0, "partial": 0.5, "wrong": 1.0, "skipped": 1.0}
 RESULTS = tuple(MISS_WEIGHT)
 RECENT_RESULTS = 3
-KINDS = ("quiz", "probe", "check")
-KIND_LABEL = {"quiz": "", "probe": "探底 ", "check": "補弱 "}
+KINDS = ("quiz", "probe", "check", "review")
+KIND_LABEL = {"quiz": "", "probe": "探底 ", "check": "補弱 ", "review": "複習 "}
+FIRST_INTERVALS = (1, 1, 6)  # days after 0, 1 and 2 right answers in a row
+EASE = 2.5
 NOTE_MAX = 200
 NOTES_SHOWN = 2
 DEFAULT_NEXT = 5
@@ -112,7 +124,7 @@ def record(root: Path, topic: str, question: int | None, result: str,
     if question is not None and question < 1:
         raise ValueError("題號要是正整數")
     if kind != "quiz" and study is not None:
-        raise ValueError("探底與補弱不屬於 study 頁，不加 --study")
+        raise ValueError("探底、補弱與複習不屬於 study 頁，不加 --study")
     note = " ".join(note.split()) if note else None
     if note and len(note) > NOTE_MAX:
         raise ValueError(f"--note 最多 {NOTE_MAX} 字，現在 {len(note)} 字")
@@ -314,6 +326,71 @@ def next_pages(root: Path, topic: str | None = None,
     return {"weak": weak, "first_read": first, "unstudied": unstudied}
 
 
+def interval(streak: int) -> int:
+    """Days until the next review after ``streak`` right answers in a row."""
+    if streak < len(FIRST_INTERVALS):
+        return FIRST_INTERVALS[streak]
+    return round(FIRST_INTERVALS[-1] * EASE ** (streak - 2))
+
+
+def due(root: Path, today: dt.date | None = None,
+        topic: str | None = None) -> list[dict]:
+    """Pages due for review on ``today`` (see the module docstring).
+
+    Returns:
+        Rows {page, title, type, last, last_result, streak, interval, due,
+        overdue}, earliest due first, then misses before right answers.
+        Pages that no longer exist are left out.
+    """
+    today = today or dt.date.today()
+    wiki = lint.load(root)
+    topic = _key(topic) if topic else None
+    history: dict[str, list[dict]] = {}
+    for entry in load_results(root):
+        if topic and entry["topic"] != topic:
+            continue
+        for page in entry["pages"]:
+            history.setdefault(page, []).append(entry)
+    rows = []
+    for page, entries in history.items():
+        info = wiki.pages.get(page)
+        try:
+            dates = [dt.date.fromisoformat(str(e.get("date"))) for e in entries]
+        except ValueError:
+            continue
+        if info is None:
+            continue
+        order = sorted(range(len(entries)), key=lambda i: dates[i])
+        streak = 0
+        for i in order:
+            streak = streak + 1 if entries[i]["result"] == "right" else 0
+        last = dates[order[-1]]
+        days = interval(streak)
+        when = last + dt.timedelta(days=days)
+        if when > today:
+            continue
+        rows.append({
+            "page": page, "title": _title(info, page), "type": info.type,
+            "last": last.isoformat(),
+            "last_result": entries[order[-1]]["result"], "streak": streak,
+            "interval": days, "due": when.isoformat(),
+            "overdue": (today - when).days})
+    rows.sort(key=lambda r: (r["due"], r["streak"], r["page"]))
+    return rows
+
+
+def _print_due(rows: list[dict], today: dt.date) -> None:
+    if not rows:
+        print(f"{today.isoformat()} 沒有要複習的頁")
+        return
+    print(f"{today.isoformat()} 要複習 {len(rows)} 頁（最早到期的在前）：")
+    for i, r in enumerate(rows, 1):
+        late = f"，過期 {r['overdue']} 天" if r["overdue"] else ""
+        print(f"{i}. {r['title']}（{r['page']}）— 上次 {r['last']} "
+              f"{r['last_result']}，連對 {r['streak']} 次，間隔 "
+              f"{r['interval']} 天{late}")
+
+
 def _questions(row: dict) -> str:
     where = f"（{'、'.join(row['studies'])}）" if row["studies"] else ""
     return f"題目 {'、'.join(row['questions'])}{where}"
@@ -390,6 +467,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     nx.add_argument("--topic")
     nx.add_argument("-n", type=int, default=DEFAULT_NEXT)
     nx.add_argument("--json", action="store_true")
+    du = sub.add_parser("due", help="pages due for spaced review")
+    du.add_argument("--topic")
+    du.add_argument("--date", type=dt.date.fromisoformat)
+    du.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
     root = _paths.ROOT
     try:
@@ -407,6 +488,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                                  ensure_ascii=False, indent=1))
             else:
                 _print_status(root, args.topic)
+        elif args.command == "due":
+            today = args.date or dt.date.today()
+            rows = due(root, today, args.topic)
+            if args.json:
+                print(json.dumps(rows, ensure_ascii=False, indent=1))
+            else:
+                _print_due(rows, today)
         else:
             result = next_pages(root, args.topic, args.n)
             if args.json:

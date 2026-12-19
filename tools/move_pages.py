@@ -23,20 +23,122 @@ from __future__ import annotations
 
 import argparse
 import json
+import posixpath
 import re
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import quote, unquote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _common  # noqa: E402
 import _paths  # noqa: E402
 import ledger  # noqa: E402
-import migrate_domains as md  # noqa: E402
+
+TYPE_DIRS = _common.PAGE_TYPE_DIRS
+LOG = "wiki/log.md"
+SKIP_PREFIXES = ("wiki/assets/", "wiki/meta/")
+CANVAS_DIR = "wiki/canvases"
+_LINK_RE = re.compile(
+    r'(!?\[(?:[^\]\\]|\\.)*\]\()(\s*)(<[^>]*>|[^\s)]+)((?:\s+"[^"]*")?\s*\))')
+_EXTERNAL_PREFIXES = ("http://", "https://", "mailto:", "#")
+_SAFE = "/-_.~!$&'()*+,;=:@"
 
 DOMAIN_DIR_RE = re.compile(
-    rf"^wiki/([a-z0-9]+(?:-[a-z0-9]+)*)/({'|'.join(md.TYPE_DIRS)})/[^/]+\.md$")
-FLAT_DIR_RE = re.compile(rf"^wiki/({'|'.join(md.TYPE_DIRS)})/[^/]+\.md$")
+    rf"^wiki/([a-z0-9]+(?:-[a-z0-9]+)*)/({'|'.join(TYPE_DIRS)})/[^/]+\.md$")
+FLAT_DIR_RE = re.compile(rf"^wiki/({'|'.join(TYPE_DIRS)})/[^/]+\.md$")
+
+
+def _read(root: Path, rel: str) -> str:
+    with (root / rel).open(encoding="utf-8", newline="") as f:
+        return f.read()
+
+
+def _write(root: Path, rel: str, text: str) -> None:
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8", newline="") as f:
+        f.write(text)
+
+
+def _encode_link(new_path: str, original: str) -> str:
+    if "%" in original:
+        return quote(new_path, safe=_SAFE)
+    return new_path.replace(" ", "%20")
+
+
+def _sub_outside_code(
+        line: str, sub: Callable[[re.Match[str]], str]) -> str:
+    parts = re.split(r"(`+[^`]*`+)", line)
+    return "".join(
+        part if part.startswith("`") else _LINK_RE.sub(sub, part)
+        for part in parts)
+
+
+def _rewrite_links(text: str, old_rel: str, new_rel: str,
+                   moves: dict[str, str], root: Path) -> tuple[str, int]:
+    """Rewrites relative links when a page or its target moves."""
+    old_dir, new_dir = posixpath.dirname(old_rel), posixpath.dirname(new_rel)
+    count = 0
+
+    def _sub(m: re.Match[str]) -> str:
+        nonlocal count
+        target = m.group(3)
+        wrapped = target.startswith("<") and target.endswith(">")
+        bare = target[1:-1] if wrapped else target
+        if bare.startswith(_EXTERNAL_PREFIXES):
+            return m.group(0)
+        path_part, sep, fragment = bare.partition("#")
+        if not path_part:
+            return m.group(0)
+        resolved = posixpath.normpath(
+            posixpath.join(old_dir, unquote(path_part)))
+        dest = moves.get(resolved, resolved)
+        if dest == resolved and new_dir == old_dir:
+            return m.group(0)
+        if resolved not in moves and not (root / resolved).exists():
+            return m.group(0)
+        rel = posixpath.relpath(dest, new_dir)
+        new_target = _encode_link(rel, path_part) + (
+            sep + fragment if sep else "")
+        if new_target == bare:
+            return m.group(0)
+        count += 1
+        if wrapped:
+            new_target = f"<{new_target}>"
+        return m.group(1) + m.group(2) + new_target + m.group(4)
+
+    out_lines = []
+    fence = None
+    for line in text.split("\n"):
+        stripped = line.lstrip()
+        marker = re.match(r"(`{3,}|~{3,})", stripped)
+        if fence is not None:
+            if marker and marker.group(1)[0] == fence[0]:
+                fence = None
+            out_lines.append(line)
+            continue
+        if marker:
+            fence = marker.group(1)
+            out_lines.append(line)
+            continue
+        out_lines.append(_sub_outside_code(line, _sub))
+    return "\n".join(out_lines), count
+
+
+def _rewrite_frontmatter_sources(text: str, moves: dict[str, str]) -> str:
+    """Replaces moved repo-relative paths inside the frontmatter block."""
+    match = _common.FRONTMATTER_RE.match(text.lstrip("\ufeff"))
+    if not match:
+        return text
+    offset = len(text) - len(text.lstrip("\ufeff"))
+    start, end = offset + match.start(1), offset + match.end(1)
+    block = text[start:end]
+    for old, new in moves.items():
+        block = re.sub(
+            rf"(?<![\w/.-]){re.escape(old)}(?![\w/.-])", new, block)
+    return text[:start] + block + text[end:]
 
 
 @dataclass
@@ -122,12 +224,12 @@ def build_plan(root: Path, moves: dict[str, str]) -> MovePlan:
     plan = MovePlan(moves=dict(moves))
     for file in sorted((root / "wiki").rglob("*.md")):
         rel = file.relative_to(root).as_posix()
-        if rel == md.LOG or rel.startswith(md.SKIP_PREFIXES):
+        if rel == LOG or rel.startswith(SKIP_PREFIXES):
             continue
-        text = md._read(root, rel)
+        text = _read(root, rel)
         new_rel = moves.get(rel, rel)
-        new_text, count = md.rewrite_links(text, rel, new_rel, moves, root)
-        new_text = md.rewrite_frontmatter_sources(new_text, moves)
+        new_text, count = _rewrite_links(text, rel, new_rel, moves, root)
+        new_text = _rewrite_frontmatter_sources(new_text, moves)
         dest = DOMAIN_DIR_RE.match(new_rel)
         if rel in moves and dest:
             fm, _ = _common.split_frontmatter(new_text)
@@ -137,12 +239,12 @@ def build_plan(root: Path, moves: dict[str, str]) -> MovePlan:
         plan.link_changes += count
         if new_text != text or new_rel != rel:
             plan.texts[new_rel] = new_text
-    canvas_dir = root / md.CANVAS_DIR
+    canvas_dir = root / CANVAS_DIR
     canvases = (sorted(canvas_dir.glob("*.canvas"))
                 if canvas_dir.is_dir() else [])
     for file in canvases:
         rel = file.relative_to(root).as_posix()
-        text = md._read(root, rel)
+        text = _read(root, rel)
         new = text
         for old, dest_path in moves.items():
             new = new.replace(f'"file":"{old}"', f'"file":"{dest_path}"')
@@ -166,7 +268,7 @@ def apply_plan(root: Path, plan: MovePlan, use_git: bool = True) -> None:
         (root / new).parent.mkdir(parents=True, exist_ok=True)
         _move(root, temp, new, use_git)
     for rel, text in {**plan.texts, **plan.canvases}.items():
-        md._write(root, rel, text)
+        _write(root, rel, text)
     ledger.relocate(root, plan.moves)
 
 

@@ -13,7 +13,7 @@ the text before the first one). Three streams rank pages:
 
 Results are fused with weighted reciprocal rank fusion (k = 60; the graph
 stream counts 0.1), optionally nudged by
-page retention (tools/retention.py) when ``--retention`` is given.
+Optional local vector search requires the fastembed package.
 
 Usage:
   uv run python -I tools/search.py "<問題>" [-n 10] [--no-vector] [--json]
@@ -472,8 +472,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("-n", type=int, default=10)
     ap.add_argument("--no-vector", action="store_true")
     ap.add_argument("--model", default=DEFAULT_MODEL)
-    ap.add_argument("--retention", action="store_true",
-                    help="nudge results by page retention")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--file", default=EVAL_FILE)
     args = ap.parse_args(argv)
@@ -494,12 +492,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
         print(f"已建立 {len(searcher.chunks)} 段的向量快取")
         return 0
-    prior = None
-    if args.retention:
-        import retention  # noqa: PLC0415
-
-        prior = retention.Retention(root).score
-    searcher = Searcher(root, not args.no_vector, args.model, prior)
+    searcher = Searcher(root, not args.no_vector, args.model)
     hits = searcher.search(" ".join(args.query), args.n)
     if searcher.vector_error:
         print(searcher.vector_error, file=sys.stderr)

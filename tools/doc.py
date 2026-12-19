@@ -27,8 +27,12 @@ quote checks every evidence line (``證據：[<path>] <p.N|LN>「quote」…``; 
 a path that contains spaces in backticks) in
 --from: the quote must appear verbatim (ignoring whitespace, ``*`` and
 backticks, after NFKC) at the stated page, or within 2 lines of the stated
-line. A line without a path uses --source. Exit status is 0 when every quote
-checks out, 1 otherwise, 2 on bad input.
+line. A line without a path uses --source. It also checks the verify.md
+format (see source-verifier): each section heading (## or deeper) carries at
+most one verdict (✅ ❌ ⚠️); a section with 證據/改寫 lines needs one; a ❌
+section needs a ``改寫：`` line; a ✅ section needs a 證據 line (sections about
+讀者測試, 我的解讀, 審閱註記, 推論, 示例 or 解說 are exempt). Exit status is 0
+when every quote and the format check out, 1 otherwise, 2 on bad input.
 
 grep prints ``path:location: text`` (context lines use ``-``) and stops after
 --max hits. Directories are searched recursively; unsupported files are
@@ -293,6 +297,45 @@ def _located(claimed: str, found: list[docsrc.Line]) -> bool:
     )
 
 
+_HEADING = re.compile(r"^(#{2,6})\s+(?P<title>.*)$")
+_VERDICT = re.compile("[✅❌⚠]")
+_UNCHECKED = re.compile("讀者測試|我的解讀|審閱註記|推論|示例|解說")
+_REWRITE = re.compile(r"^\s*[-*]\s*改寫[:：]")
+_HAS_EVIDENCE = re.compile(r"證據[:：]")
+
+
+def _format_problems(lines: list[docsrc.Line]) -> tuple[int, list[str]]:
+    """Checks the verify.md section format.
+
+    Returns (number of verdict sections, one message per violation).
+    """
+    heads: list[tuple[int, docsrc.Line]] = []
+    for n, ln in enumerate(lines):
+        m = _HEADING.match(ln.text)
+        if m:
+            heads.append((n, ln))
+    problems: list[str] = []
+    sections = 0
+    for k, (n, ln) in enumerate(heads):
+        end = heads[k + 1][0] if k + 1 < len(heads) else len(lines)
+        body = [b.text for b in lines[n + 1:end]]
+        title = ln.text.lstrip("#").strip()
+        verdicts = set(_VERDICT.findall(title))
+        if len(verdicts) > 1:
+            problems.append(f"{ln.label}：標題只能放一個判定：{title}")
+        elif not verdicts:
+            if any(_HAS_EVIDENCE.search(b) or _REWRITE.match(b) for b in body):
+                problems.append(f"{ln.label}：這一節沒有判定（✅／❌／⚠️）：{title}")
+            continue
+        sections += 1
+        if "❌" in verdicts and not any(_REWRITE.match(b) for b in body):
+            problems.append(f"{ln.label}：❌ 要有「- 改寫：」一行：{title}")
+        if ("✅" in verdicts and not _UNCHECKED.search(title)
+                and not any(_HAS_EVIDENCE.search(b) for b in body)):
+            problems.append(f"{ln.label}：✅ 要有「- 證據：」一行：{title}")
+    return sections, problems
+
+
 def _quote(args: argparse.Namespace) -> int:
     """Runs the quote subcommand and returns the exit status."""
     try:
@@ -365,9 +408,14 @@ def _quote(args: argparse.Namespace) -> int:
         print(f"錯誤：{args.from_} 沒有「證據：」行", file=sys.stderr)
         return 2
     print(f"引句 {checked} 筆，不合格 {failed} 筆")
+    sections, problems = _format_problems(evidence)
+    for problem in problems:
+        print(f"FORMAT  {args.from_}:{problem}")
+    if sections or problems:
+        print(f"格式 {sections} 節，不合格 {len(problems)} 筆")
     if bad_input:
         return 2
-    return 0 if failed == 0 else 1
+    return 0 if failed == 0 and not problems else 1
 
 
 def _count(minimum: int) -> Callable[[str], int]:

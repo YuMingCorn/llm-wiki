@@ -177,3 +177,69 @@ def test_cli_probe_check_and_note(root: Path, monkeypatch: pytest.MonkeyPatch,
     assert learning.main(["record", TOPIC, "next", "wrong", A]) == 1
     with pytest.raises(SystemExit):
         learning.main(["record", TOPIC, "soon", "wrong", A, "--kind", "probe"])
+
+
+def test_due_follows_sm2_intervals(root: Path) -> None:
+    # A: one miss -> review the next day.
+    learning.record(root, TOPIC, 1, "wrong", [A], STUDY, DAY)
+    # B: right on two days -> intervals 1 then 6.
+    learning.record(root, TOPIC, 2, "right", [B], STUDY, DAY)
+    assert [r["page"] for r in learning.due(root, DAY)] == []
+    nxt = DAY + dt.timedelta(days=1)
+    rows = learning.due(root, nxt)
+    assert [(r["page"], r["streak"], r["interval"]) for r in rows] == [
+        (A, 0, 1), (B, 1, 1)]
+    learning.record(root, TOPIC, None, "right", [B], today=nxt, kind="review")
+    assert [r["page"] for r in learning.due(root, nxt)] == [A]
+    day7 = nxt + dt.timedelta(days=6)
+    assert [r["page"] for r in learning.due(root, day7 - dt.timedelta(days=1))] == [A]
+    rows = {r["page"]: r for r in learning.due(root, day7)}
+    assert rows[B]["streak"] == 2 and rows[B]["interval"] == 6
+    assert rows[B]["due"] == day7.isoformat()
+    assert rows[A]["overdue"] == 6
+    # A third right answer: 6 x 2.5 = 15 days.
+    learning.record(root, TOPIC, None, "right", [B], today=day7, kind="review")
+    later = day7 + dt.timedelta(days=15)
+    assert B not in {r["page"] for r in learning.due(root, later - dt.timedelta(days=1))}
+    assert learning.due(root, later)[-1]["interval"] == 15
+    # partial is a miss: the streak restarts.
+    learning.record(root, TOPIC, None, "partial", [B], today=later, kind="review")
+    row = next(r for r in learning.due(root, later + dt.timedelta(days=1))
+               if r["page"] == B)
+    assert (row["streak"], row["interval"]) == (0, 1)
+
+
+def test_due_same_day_keeps_file_order_and_topic_filter(root: Path) -> None:
+    learning.record(root, TOPIC, 1, "right", [A], STUDY, DAY)
+    learning.record(root, TOPIC, None, "wrong", [A], today=DAY, kind="check")
+    learning.record(root, OTHER, None, "right", [B], today=DAY, kind="probe")
+    nxt = DAY + dt.timedelta(days=1)
+    rows = learning.due(root, nxt, TOPIC)
+    assert [(r["page"], r["last_result"]) for r in rows] == [(A, "wrong")]
+
+
+def test_due_skips_missing_pages(root: Path) -> None:
+    learning.record(root, TOPIC, 1, "wrong", [A], STUDY, DAY)
+    (root / A).unlink()
+    assert learning.due(root, DAY + dt.timedelta(days=3)) == []
+
+
+def test_review_kind_numbers_apart_and_cli_due(root: Path,
+                                               monkeypatch: pytest.MonkeyPatch,
+                                               capsys: pytest.CaptureFixture) -> None:
+    learning.record(root, TOPIC, 1, "wrong", [A], STUDY, DAY)
+    entry = learning.record(root, TOPIC, None, "wrong", [B], today=DAY, kind="review")
+    assert (entry["kind"], entry["question"]) == ("review", 1)
+    assert len(learning.load_results(root)) == 2
+    weak = {r["page"]: r for r in learning.weak_pages(root)}
+    assert weak[B]["questions"] == ["複習 #1"]
+    with pytest.raises(ValueError, match="study"):
+        learning.record(root, TOPIC, None, "right", [A], STUDY, kind="review")
+    monkeypatch.setattr(learning._paths, "ROOT", root)
+    assert learning.main(["due", "--date", "2026-11-17"]) == 0
+    out = capsys.readouterr().out
+    assert "A 頁" in out and "B 頁" in out
+    assert learning.main(["due", "--date", "2026-11-16", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == []
+    assert learning.main(["record", TOPIC, "next", "right", A, "--kind", "review"]) == 0
+    assert "已記錄複習第" in capsys.readouterr().out
