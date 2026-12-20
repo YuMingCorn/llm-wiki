@@ -22,20 +22,8 @@ hackmd_note/**
 .venv/
 __pycache__/
 
-
-# 簡報（/wiki-slides）：只有 outline.md 進 git，.pptx 與檢查用的匯出圖可以重新產生
-slides/**/*.pptx
-slides/**/render/
-slides/**/*.pdf
-# 參考講義與原型（著作權考量，只在本機）
-slides/reference/
-
 # pytest
 .pytest_cache/
 
-# mathx.py 的公式 SVG 快取
-slides/**/tex_cache/
-
-# 動畫影片可由 animations/*.py 重新產生；media/ 是 manim 的暫存輸出
-slides/**/*.mp4
+# manim 暫存輸出
 media/

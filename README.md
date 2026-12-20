@@ -1,18 +1,18 @@
-# LLM Wiki（精簡閱讀版）
+# LLM Wiki
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 ![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)
 
-以**人類閱讀與吸收**為優先的個人知識庫模板。由 LLM 協助把論文、技術報告與文章整理成可追溯的 Markdown 頁面，並刻意移除重型多代理審核與自動化驗證流水線，減少 token 消耗。
+以**閱讀理解與長期吸收**為核心的本機研究知識庫模板。由 LLM 協助將論文、技術報告與文章整理為可追溯的 Markdown 頁面，並搭配去 AI 味（unslop）編修與知識圖譜追蹤。
 
-這個 repo 是空白模板：不含任何個人知識頁或預設領域。
+本 repo 為空白模板，不含任何個人知識頁或預設領域。
 
 ## 核心原則
 
-- **匯入（ingest）≠ 吸收**：寫進 `wiki/` 只代表存檔；`/wiki-ingest` 預設先給你一份 1 螢幕白話短導讀與精簡 source 頁，不自動跑多輪核對或批次擴寫。
-- **純對話學習與複習**：`/wiki-study` 直接在對話裡整理導讀、出短題、補弱與做 SM-2 間隔複習（`tools/learning.py`）。
-- **知識圖譜追蹤**：保留 `relations.py`、`lineage.py`、`relation_canvas.py`、`graph_view.py`，方便在 Obsidian 追蹤頁面關係與研究系譜。
-- **輕量檢索與檢查**：預設 BM25 + 圖譜走訪（`search.py --no-vector`），需要時手動跑 `tools/lint.py`。
+- **匯入（ingest）≠ 吸收**：寫進 `wiki/` 只代表存檔；`/wiki-ingest` 預設先產出一份 1 螢幕白話閱讀導讀與經過 unslop 編修的 source 頁，需要時才展開 concept 頁或逐條核對。
+- **純對話學習與複習**：`/wiki-study` 直接在對話裡整理導讀、出題、補弱與進行 SM-2 間隔複習（`tools/learning.py`）。
+- **知識圖譜追蹤**：提供 `relations.py`、`lineage.py`、`relation_canvas.py`、`graph_view.py`，方便在 Obsidian 追蹤頁面關係與研究系譜。
+- **高效檢索與品質檢查**：預設 BM25 + 圖譜走訪（`search.py --no-vector`），並可透過 `tools/lint.py` 與 `/wiki-lint` 檢查結構與文字品質。
 
 ## 快速開始
 
@@ -28,11 +28,11 @@ uv run python -I tools/lint.py
 
 ## 主要技能（`.agents/skills/`）
 
-- `/wiki-ingest`：輕量匯入（短導讀 + 精簡 source 頁）
+- `/wiki-ingest`：來源匯入（閱讀導讀與 source 頁，含 unslop 編修）
 - `/wiki-query`：以 wiki 為主的問答與引用
 - `/wiki-study`：對話式導讀、測驗、補弱與間隔複習
 - `/wiki-save`：把對話中有長期價值的判斷存進 `wiki/`
-- `/wiki-lint`：檢查連結、frontmatter、帳本與健康狀態
+- `/wiki-lint`：檢查連結、frontmatter、帳本、語意與文字品質（unslop）
 
 ## 目錄
 

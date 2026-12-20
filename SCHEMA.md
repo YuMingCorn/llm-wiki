@@ -4,7 +4,7 @@ title: Schema
 
 # Schema — Wiki 結構規則
 
-精簡版結構規則。能用程式檢查的規則由 `tools/lint.py` 把關，這裡只寫核心約定。
+核心結構規範。可程式化檢查的規則由 `tools/lint.py` 執行，本文件僅列出關鍵約定。
 
 ## 1. 目錄結構
 

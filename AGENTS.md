@@ -1,4 +1,4 @@
-# LLM Wiki（精簡個人學習庫）
+# LLM Wiki
 
 由 LLM 協助整理的本機知識庫（`wiki/`），核心目標是**讓你本人真正讀懂與吸收**，而不是追求自動化產量或滿版摘要。`raw/sources/` 是唯讀原始資料；導覽：`wiki/index.md` → `wiki/<domain>/index.md` → 主題頁 → 內容頁。
 
@@ -16,11 +16,11 @@
 
 ## 主要動作（`.agents/skills/<名稱>/SKILL.md`）
 
-- `/wiki-ingest` 輕量匯入（短導讀 + 精簡 source 頁；要求時才深度入庫/核對）
+- `/wiki-ingest` 來源匯入（閱讀導讀與 source 頁，含去 AI 味／unslop 編修；要求時才深度入庫或核對）
 - `/wiki-query` 查詢與問答（預設 BM25 `--no-vector`）
 - `/wiki-study` 對話式學習、測驗、補弱與間隔複習（`learning.py`）
 - `/wiki-save` 把對話中有價值的綜合判斷存進 `wiki/`
-- `/wiki-lint` 檢查 wiki 健康狀況
+- `/wiki-lint` 檢查 wiki 健康狀況（結構檢查、語意審核與去 AI 味／unslop 檢視）
 
 ## 常用工具
 
